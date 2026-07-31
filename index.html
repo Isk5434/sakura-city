@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>桜町 — Sakura City</title>
+<style>
+  :root {
+    --ink: #2b2436;
+    --paper: #fdf6f2;
+    --pink: #e79ab6;
+    --blue: #6f8fc4;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #16233a;
+    font-family: "Yu Gothic", "YuGothic", "Hiragino Kaku Gothic ProN",
+                 "Noto Sans JP", "Meiryo", system-ui, sans-serif;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  canvas { display: block; touch-action: none; }
+
+  #ui { position: fixed; inset: 0; pointer-events: none; }
+
+  /* ---- entrance -----------------------------------------------------------
+     One screen, one transition. The old design had two: a loading screen
+     that faded out, then a "tap to start" modal that faded out separately —
+     two hard cuts before you ever saw the street. This is a single card that
+     sits in front of a world which is already there and already moving; the
+     only thing that changes is a line of text, and then rain. `#gate-bg`'s
+     photo is set from JS (main.js picks the mobile or desktop crop) and drawn
+     again in WebGL by reveal.js, so the handover between the two — at tap,
+     right before the rain starts — has nothing to visibly cross. */
+  #gate {
+    position: fixed; inset: 0; z-index: 30;
+    display: flex; align-items: center; justify-content: center;
+    /* Blocks the world underneath — including the touch stick, which sits at
+       a lower z-index — for the entire wait. Only `.leaving` lets go of
+       input, and by then the card itself has already faded to nothing. */
+    pointer-events: auto;
+  }
+  #gate.ready { cursor: pointer; }
+  #gate.leaving { pointer-events: none; }
+
+  #gate-bg {
+    position: absolute; inset: 0;
+    background-color: #16233a; /* shows for the instant before the photo decodes */
+    background-size: cover; background-position: center;
+    transition: opacity .7s ease;
+  }
+  #gate.ready #gate-bg { opacity: 0; }
+
+  /* A soft dark halo behind the text — the photo's crop shifts with viewport
+     size, so this is what keeps the title legible regardless of what part of
+     it lands there. */
+  #gate-scrim {
+    position: absolute; inset: 0;
+    background: radial-gradient(closest-side, rgba(10,16,30,.4), transparent 72%);
+  }
+
+  /* A handful of petals drifting down behind the card text — cheap (pure
+     CSS), and it keeps the entrance from reading as a static splash image. */
+  .gate-petal {
+    position: absolute; top: -6%; width: 10px; height: 10px; border-radius: 60% 5% 60% 5%;
+    background: rgba(246,196,214,.6); opacity: 0;
+    animation: petal-fall linear infinite;
+  }
+  @keyframes petal-fall {
+    0%   { transform: translate(0, 0) rotate(0deg); opacity: 0; }
+    8%   { opacity: .8; }
+    92%  { opacity: .55; }
+    100% { transform: translate(var(--drift, 40px), 112vh) rotate(300deg); opacity: 0; }
+  }
+
+  /* The only text on the entrance now: a single wordmark standing in for
+     both the title and the "start" cue. It breathes gently while the world
+     is still loading, and picks up in colour and pace once a tap will
+     actually do something — the whole photo is the click target, so this
+     line doubles as the only affordance for that. */
+  #gate-card {
+    position: relative; text-align: center; transition: opacity .4s ease, transform .4s ease;
+  }
+  #gate.leaving #gate-card { opacity: 0; transform: translateY(-8px); }
+  #gate-card .mark {
+    margin: 0; letter-spacing: .3em; font-size: .78rem; font-weight: 400;
+    color: rgba(255,255,255,.85);
+    text-shadow: 0 2px 16px rgba(8,12,26,.5);
+    animation: gate-breathe 2.6s ease-in-out infinite;
+  }
+  #gate.ready #gate-card .mark {
+    color: #ffffff; font-weight: 700; letter-spacing: .34em;
+    animation: gate-breathe 1.8s ease-in-out infinite;
+  }
+  @keyframes gate-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+
+  /* Prompt to capture the cursor. Only on desktop, only while unlocked. */
+  #click-hint {
+    position: fixed; left: 50%; bottom: 12%; transform: translateX(-50%);
+    font-size: .72rem; letter-spacing: .16em; color: rgba(255,255,255,.9);
+    text-shadow: 0 1px 8px rgba(35,25,45,.75);
+    opacity: 0; transition: opacity .45s ease; pointer-events: none;
+  }
+  #click-hint.on { opacity: 1; }
+  body.is-touch #click-hint { display: none; }
+
+  #dot {
+    position: fixed; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px;
+    border-radius: 50%; background: rgba(255,255,255,.5);
+    box-shadow: 0 0 0 1px rgba(40,30,50,.3); opacity: 0; transition: opacity .4s ease;
+  }
+  #dot.on { opacity: 1; }
+  #toast {
+    position: fixed; left: 50%; top: 12%; transform: translateX(-50%);
+    background: rgba(30,24,38,.72); color: #fdf6f2; padding: .5rem 1.1rem;
+    border-radius: 999px; font-size: .74rem; letter-spacing: .14em;
+    opacity: 0; transition: opacity .35s ease;
+  }
+  #toast.on { opacity: 1; }
+
+  /* ---- UI toggle ---------------------------------------------------------
+     A quiet corner control, mainly for touch: it's the only way to get the
+     stick and buttons off screen for a clean look at the street (or a clean
+     screenshot). It stays faint even when "on" — it's not meant to be found
+     by accident, just to be there when you go looking for it. */
+  #ui-toggle {
+    position: fixed; z-index: 25; pointer-events: none;
+    top: max(14px, env(safe-area-inset-top));
+    right: max(14px, env(safe-area-inset-right));
+    width: 34px; height: 34px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    border: 1px solid rgba(255,255,255,.28);
+    background: rgba(255,255,255,.08); backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    color: rgba(255,255,255,.55); cursor: pointer;
+    opacity: 0; transition: opacity .5s ease, background .2s ease, color .2s ease;
+  }
+  #ui-toggle.on { opacity: 1; pointer-events: auto; }
+  #ui-toggle:hover { background: rgba(255,255,255,.16); color: rgba(255,255,255,.85); }
+  #ui-toggle svg { width: 16px; height: 16px; }
+  #ui-toggle .off-icon { display: none; }
+  body.ui-hidden #ui-toggle .on-icon { display: none; }
+  body.ui-hidden #ui-toggle .off-icon { display: block; }
+
+  /* Everything the toggle can hide. #touch is injected by ui/touch.js and
+     carries its own opacity transition for showing/hiding normally; this
+     overrides it while the flag is set, regardless of that state. */
+  body.ui-hidden #touch { opacity: 0 !important; pointer-events: none !important; }
+</style>
+  <script type="module" crossorigin src="./assets/index-BpVuo9xt.js"></script>
+</head>
+<body>
+  <div id="ui">
+    <div id="dot"></div>
+    <div id="toast"></div>
+    <div id="click-hint">クリックして視点操作</div>
+  </div>
+
+  <button id="ui-toggle" type="button" aria-label="操作UIの表示切替">
+    <svg class="on-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="2.6" />
+    </svg>
+    <svg class="off-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+      <circle cx="12" cy="12" r="2.6" />
+      <line x1="3.5" y1="20.5" x2="20.5" y2="3.5" />
+    </svg>
+  </button>
+
+  <div id="gate">
+    <div id="gate-bg"></div>
+    <div id="gate-scrim"></div>
+    <div class="gate-petal" style="left:12%; width:9px; height:9px; --drift:60px; animation-duration:9s; animation-delay:.2s"></div>
+    <div class="gate-petal" style="left:26%; width:7px; height:7px; --drift:-40px; animation-duration:7.5s; animation-delay:1.6s"></div>
+    <div class="gate-petal" style="left:41%; width:11px; height:11px; --drift:30px; animation-duration:10.5s; animation-delay:.9s"></div>
+    <div class="gate-petal" style="left:58%; width:8px; height:8px; --drift:-55px; animation-duration:8.2s; animation-delay:2.4s"></div>
+    <div class="gate-petal" style="left:73%; width:10px; height:10px; --drift:45px; animation-duration:9.8s; animation-delay:.1s"></div>
+    <div class="gate-petal" style="left:87%; width:8px; height:8px; --drift:-30px; animation-duration:7s; animation-delay:1.3s"></div>
+    <div id="gate-card">
+      <p class="mark">Antheia</p>
+    </div>
+  </div>
+
+</body>
+</html>
